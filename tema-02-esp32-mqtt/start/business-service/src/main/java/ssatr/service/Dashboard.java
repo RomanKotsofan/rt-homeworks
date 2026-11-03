@@ -1,23 +1,64 @@
 package ssatr.service;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
- * Ultima stare cunoscută a fiecărui device: ultima temperatură, momentul
- * ultimului mesaj, numărul de alarme etc.
- *
- * Este actualizată de thread-urile MessageProcessor și citită de CommandConsole,
- * deci accesul trebuie sincronizat.
+ * Pastreaza ultima stare a fiecarui dispozitiv si afiseaza dashboard-ul.
+ * Metodele sunt sincronizate deoarece sunt folosite de mai multe thread-uri.
  */
 public class Dashboard {
+    private static final class DeviceState {
+        double temperature = Double.NaN;
+        long lastTimestamp = 0;
+        int alarms = 0;
+        String lastStatus = "-";
+    }
 
-    // TODO 5: alegeți structura de date pentru starea device-urilor
-    //   (de exemplu un Map<String, ...> cu cheia deviceId)
-    //   și adăugați metodele de actualizare apelate din MessageProcessor.
+    private final Map<String, DeviceState> devices = new LinkedHashMap<>();
+    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter
+            .ofPattern("yyyy-MM-dd HH:mm:ss")
+            .withZone(ZoneId.systemDefault());
 
-    /** Afișează un tabel cu starea tuturor device-urilor. */
-    public void print() {
-        // TODO 5: afișați câte un rând pentru fiecare device, de exemplu:
-        //   DEVICE     TEMP    ULTIMUL MESAJ   ALARME
-        //   device-1   23.41   acum 1 s        2
-        System.out.println("(dashboard neimplementat)");
+    private DeviceState stateFor(String deviceId) {
+        return devices.computeIfAbsent(deviceId, ignored -> new DeviceState());
+    }
+
+    public synchronized void updateTelemetry(String deviceId, long timestamp, double temperature) {
+        DeviceState device = stateFor(deviceId);
+        device.temperature = temperature;
+        device.lastTimestamp = timestamp;
+    }
+
+    public synchronized void updateAlarm(String deviceId, long timestamp, double temperature) {
+        DeviceState device = stateFor(deviceId);
+        device.temperature = temperature;
+        device.lastTimestamp = timestamp;
+        device.alarms++;
+    }
+
+    public synchronized void updateStatus(String deviceId, long timestamp, String text) {
+        DeviceState device = stateFor(deviceId);
+        device.lastTimestamp = timestamp;
+        device.lastStatus = text;
+    }
+
+    public synchronized void print() {
+        if (devices.isEmpty()) {
+            System.out.println("Nu exista dispozitive conectate inca.");
+            return;
+        }
+        System.out.printf("%-20s %-10s %-20s %-8s %s%n",
+                "DEVICE", "TEMP C", "ULTIMUL MESAJ", "ALARME", "STATUS");
+        for (Map.Entry<String, DeviceState> entry : devices.entrySet()) {
+            DeviceState d = entry.getValue();
+            String temperature = Double.isNaN(d.temperature) ? "-" : String.format(java.util.Locale.US, "%.2f", d.temperature);
+            String lastSeen = d.lastTimestamp > 0 ? TIME_FORMAT.format(Instant.ofEpochMilli(d.lastTimestamp)) : "-";
+            System.out.printf("%-20s %-10s %-20s %-8d %s%n",
+                    entry.getKey(), temperature, lastSeen, d.alarms, d.lastStatus);
+        }
     }
 }

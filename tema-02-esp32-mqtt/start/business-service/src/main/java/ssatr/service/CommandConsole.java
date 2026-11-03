@@ -1,18 +1,10 @@
 package ssatr.service;
 
+import java.util.Locale;
 import java.util.Scanner;
 
-/**
- * Consola operatorului: citește comenzi de la tastatură.
- *
- *   show                               afișează dashboard-ul
- *   <deviceId> <COMANDA> [parametru]   trimite o comandă unui device, de exemplu
- *                                      device-1 SET_INTERVAL 1000
- *   help                               afișează comenzile
- *   exit                               oprește serviciul
- */
+/** Consola operatorului pentru comenzi trimise prin MQTT. */
 public class CommandConsole implements Runnable {
-
     private final MqttConnection mqtt;
     private final Dashboard dashboard;
 
@@ -25,17 +17,13 @@ public class CommandConsole implements Runnable {
     public void run() {
         Scanner scanner = new Scanner(System.in);
         printHelp();
-
         while (scanner.hasNextLine()) {
             String line = scanner.nextLine().trim();
-
-            if (line.isEmpty()) {
-                continue;
-            } else if (line.equals("exit")) {
-                break;
-            } else if (line.equals("help")) {
+            if (line.isEmpty()) continue;
+            if (line.equalsIgnoreCase("exit")) return;
+            if (line.equalsIgnoreCase("help")) {
                 printHelp();
-            } else if (line.equals("show")) {
+            } else if (line.equalsIgnoreCase("show")) {
                 dashboard.print();
             } else {
                 sendCommand(line);
@@ -44,11 +32,44 @@ public class CommandConsole implements Runnable {
     }
 
     private void sendCommand(String line) {
-        // TODO 6: separați deviceId de restul liniei
-        //   ("device-1 SET_INTERVAL 1000" -> "device-1" și "SET_INTERVAL 1000")
-        //   și publicați comanda pe Config.commandTopic(deviceId).
-        //   Afișați un mesaj de eroare dacă linia nu are formatul corect.
-        System.out.println("(trimiterea comenzilor neimplementată): " + line);
+        // Primul cuvant reprezinta ID-ul device-ului
+        String[] parts = line.trim().split("\s+", 2);
+        if (parts.length != 2 || !parts[0].matches("[A-Za-z0-9_-]+")) {
+            System.out.println("Format invalid. Exemplu: esp32-87222c STATUS");
+            return;
+        }
+        String deviceId = parts[0];
+        String command = parts[1].trim();
+        String[] tokens = command.split("\s+");
+        String type = tokens[0].toUpperCase(Locale.ROOT);
+
+        try {
+            switch (type) {
+                case "RESET", "STATUS" -> {
+                    if (tokens.length != 1) throw new IllegalArgumentException("Comanda fara parametri");
+                    command = type;
+                }
+                case "SET_INTERVAL" -> {
+                    if (tokens.length != 2) throw new IllegalArgumentException("Lipseste intervalul");
+                    long period = Long.parseLong(tokens[1]);
+                    if (period < 1 || period > 3600000) throw new IllegalArgumentException("Interval invalid");
+                    command = type + " " + period;
+                }
+                case "SET_THRESHOLD" -> {
+                    if (tokens.length != 2) throw new IllegalArgumentException("Lipseste pragul");
+                    double threshold = Double.parseDouble(tokens[1]);
+                    if (!Double.isFinite(threshold)) throw new IllegalArgumentException("Prag invalid");
+                    command = type + " " + tokens[1];
+                }
+                default -> throw new IllegalArgumentException("Comanda necunoscuta");
+            }
+        } catch (IllegalArgumentException ex) {
+            System.out.println("Eroare: " + ex.getMessage());
+            printHelp();
+            return;
+        }
+        mqtt.publish(Config.commandTopic(deviceId), command);
+        System.out.println("[SEND] " + deviceId + " <- " + command);
     }
 
     private void printHelp() {

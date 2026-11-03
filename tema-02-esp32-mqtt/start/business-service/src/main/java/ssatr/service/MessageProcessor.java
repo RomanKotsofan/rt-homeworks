@@ -3,16 +3,9 @@ package ssatr.service;
 import java.util.concurrent.BlockingQueue;
 
 /**
- * Preia mesajele de un anumit tip ("telemetry", "alarm" sau "status") din coada
- * inbox, le salvează și actualizează dashboard-ul.
- *
- * Formatul mesajelor (câmpuri separate prin ";"):
- *   telemetry:  deviceId;timestamp;temperatura
- *   alarm:      deviceId;timestamp;temperatura;prag
- *   status:     deviceId;timestamp;text
+ * Preia mesaje MQTT, verifica formatul, salveaza CSV si actualizeaza dashboard-ul.
  */
 public class MessageProcessor implements Runnable {
-
     private final String kind;
     private final BlockingQueue<String> inbox;
     private final CsvStorage storage;
@@ -27,12 +20,68 @@ public class MessageProcessor implements Runnable {
 
     @Override
     public void run() {
-        // TODO 4: într-o buclă:
-        //   - preluați un mesaj: inbox.take()
-        //   - salvați mesajul în fișierul CSV: storage.append(kind, mesaj)
-        //     (CsvStorage este gata implementată)
-        //   - actualizați dashboard-ul, în funcție de kind
-        //   - alarmele și confirmările se afișează imediat în consolă
-        //   - un mesaj greșit (format invalid) nu trebuie să oprească thread-ul
+        while (!Thread.currentThread().isInterrupted()) {
+            try {
+                String message = inbox.take();
+                try {
+                    // Validam mesajul inainte de salvare
+                    process(message);
+                    storage.append(kind, message);
+                } catch (RuntimeException ex) {
+                    // Un mesaj gresit nu trebuie sa opreasca thread-ul
+                    System.out.println("[" + kind + "] Mesaj invalid: " + message + " (" + ex.getMessage() + ")");
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private void process(String message) {
+        int expectedFields = switch (kind) {
+            case "telemetry", "status" -> 3;
+            case "alarm" -> 4;
+            default -> throw new IllegalArgumentException("Tip necunoscut: " + kind);
+        };
+        String[] fields = message.split(";", expectedFields);
+        if (fields.length != expectedFields) {
+            throw new IllegalArgumentException("Numar incorect de campuri");
+        }
+
+        String deviceId = fields[0].trim();
+        if (deviceId.isEmpty() || fields[1].isBlank()) {
+            throw new IllegalArgumentException("Device ID sau timestamp lipsa");
+        }
+        long timestamp = Long.parseLong(fields[1].trim());
+        if (timestamp <= 0) {
+            throw new IllegalArgumentException("Timestamp invalid");
+        }
+
+        switch (kind) {
+            case "telemetry" -> {
+                double temperature = parseFinite(fields[2]);
+                dashboard.updateTelemetry(deviceId, timestamp, temperature);
+            }
+            case "alarm" -> {
+                double temperature = parseFinite(fields[2]);
+                double threshold = parseFinite(fields[3]);
+                dashboard.updateAlarm(deviceId, timestamp, temperature);
+                System.out.printf("[ALARM] %s: %.2f C (prag %.2f C)%n", deviceId, temperature, threshold);
+            }
+            case "status" -> {
+                String text = fields[2].trim();
+                if (text.isEmpty()) throw new IllegalArgumentException("Status gol");
+                dashboard.updateStatus(deviceId, timestamp, text);
+                System.out.println("[STATUS] " + deviceId + ": " + text);
+            }
+            default -> throw new IllegalArgumentException("Tip necunoscut");
+        }
+    }
+
+    private static double parseFinite(String value) {
+        double parsed = Double.parseDouble(value.trim());
+        if (!Double.isFinite(parsed)) throw new IllegalArgumentException("Valoare numerica invalida");
+        return parsed;
     }
 }
